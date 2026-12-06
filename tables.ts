@@ -154,12 +154,74 @@ function distances(first: Uint16Array | Uint8Array, second: Uint16Array | Uint8A
 
 export type MoveTables = ReturnType<typeof buildMoveTables>;
 
+export const PHASE1_FRONTIER_DEPTH = 7;
+const PHASE1_HASH_SHIFT = 6;
+
+function phase1Key(twist: number, flip: number, slice: number) {
+  return (twist * FLIPS + flip) * SLICE_POSITIONS + slice;
+}
+
+function phase1Bucket(key: number) {
+  return Math.imul(key ^ (key >>> 16), 0x9e3779b1) >>> PHASE1_HASH_SHIFT;
+}
+
+export function phase1FrontierBound(frontier: Uint8Array, twist: number, flip: number, slice: number) {
+  const bucket = phase1Bucket(phase1Key(twist, flip, slice));
+  return (frontier[bucket >>> 1] >>> ((bucket & 1) * 4)) & 15;
+}
+
+function buildPhase1Frontier({ twist, flip, slice }: MoveTables) {
+  const width = ALL_MOVES.length;
+  const unseen = PHASE1_FRONTIER_DEPTH + 1;
+  const frontier = new Uint8Array(2 ** (31 - PHASE1_HASH_SHIFT)).fill(unseen * 0x11);
+  frontier[0] &= 0xf0;
+
+  // Keep exact keys for layers that will be expanded. The final layer
+  // only writes lower bounds, so it needs neither a queue nor deduplication.
+  const seen = new Uint32Array(1 << 22);
+  seen[0] = 1;
+  const queue = new Uint32Array(1 << 21);
+  let head = 0;
+  let tail = 1;
+  for (let depth = 1; depth <= PHASE1_FRONTIER_DEPTH; depth++) {
+    const layerEnd = tail;
+    while (head < layerEnd) {
+      const key = queue[head++];
+      const orientations = Math.floor(key / SLICE_POSITIONS);
+      const t = Math.floor(orientations / FLIPS) * width;
+      const f = (orientations % FLIPS) * width;
+      const s = (key % SLICE_POSITIONS) * width;
+      for (let col = 0; col < width; col++) {
+        const next = phase1Key(twist[t + col], flip[f + col], slice[s + col]);
+        const bucket = phase1Bucket(next);
+        // BFS visits depths in ascending order. A hash collision can only
+        // lower the recorded distance and therefore cannot prune a solution.
+        const index = bucket >>> 1;
+        const shift = (bucket & 1) * 4;
+        const previous = frontier[index];
+        if (((previous >>> shift) & 15) === unseen) {
+          frontier[index] = (previous & ~(15 << shift)) | (depth << shift);
+        }
+        if (depth === PHASE1_FRONTIER_DEPTH) continue;
+        let slot = bucket >>> 4;
+        while (seen[slot] !== 0 && seen[slot] !== next + 1) slot = (slot + 1) & (seen.length - 1);
+        if (seen[slot] !== 0) continue;
+        if (tail === queue.length) throw new Error('Phase 1 frontier exceeds queue capacity');
+        seen[slot] = next + 1;
+        queue[tail++] = next;
+      }
+    }
+  }
+  return frontier;
+}
+
 export function buildDistanceTables(moves: MoveTables) {
   const queue = new Uint32Array(TWISTS * FLIPS);
   return {
     twistSlice: distances(moves.twist, moves.slice, ALL_MOVES.length, queue),
     flipSlice: distances(moves.flip, moves.slice, ALL_MOVES.length, queue),
     twistFlip: distances(moves.twist, moves.flip, ALL_MOVES.length, queue),
+    phase1Frontier: buildPhase1Frontier(moves),
     cpSp: distances(moves.cp, moves.sp, PHASE2_MOVES.length, queue),
     epSp: distances(moves.ep, moves.sp, PHASE2_MOVES.length, queue),
   };

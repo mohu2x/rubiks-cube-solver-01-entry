@@ -190,7 +190,7 @@ export function inverseMove(move: number) {
   return move + 2 - 2 * (move % 3);
 }
 
-function inverseCube(cube: Cube): Cube {
+export function inverseCube(cube: Cube): Cube {
   const inverse = cubeBuffer();
   for (let i = 0; i < 8; i++) {
     inverse.cp[cube.cp[i]] = i;
